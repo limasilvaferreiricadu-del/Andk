@@ -1,28 +1,26 @@
-name: Windows Cloud PC - AnyDesk (Test 300 min)
+name: Windows Cloud PC - AnyDesk
 
 on:
   workflow_dispatch:
 
 jobs:
-  test-cloud-pc:
-    name: Start temporary Windows test
+  anydesk-test:
+    name: Instalar e iniciar AnyDesk
     runs-on: windows-latest
     timeout-minutes: 300
 
     steps:
-      - name: Download and start AnyDesk
+      - name: Instalar e iniciar o AnyDesk
         shell: pwsh
-        env:
-          ANYDESK_PASSWORD: ${{ secrets.ANYDESK_PASSWORD }}
         run: |
           $ErrorActionPreference = "Stop"
 
-          $anyDeskUrl = "https://download.anydesk.com/AnyDesk.exe"
+          $downloadUrl = "https://download.anydesk.com/AnyDesk.exe"
           $downloadPath = Join-Path $env:RUNNER_TEMP "AnyDesk.exe"
           $installedPath = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
 
           Write-Host "Baixando o AnyDesk..."
-          Invoke-WebRequest -Uri $anyDeskUrl -OutFile $downloadPath
+          Invoke-WebRequest -Uri $downloadUrl -OutFile $downloadPath
 
           if (-not (Test-Path $downloadPath)) {
             throw "O AnyDesk não foi baixado."
@@ -39,27 +37,23 @@ jobs:
           if (Test-Path $installedPath) {
             $anyDeskExe = $installedPath
           } else {
-            Write-Warning "A instalação não encontrou o caminho padrão. Usando a versão baixada."
+            Write-Warning "A instalação não encontrou o caminho padrão."
+            Write-Warning "Usando a versão portátil baixada."
             $anyDeskExe = $downloadPath
           }
 
-          Write-Host "Iniciando o AnyDesk..."
+          Write-Host "Iniciando o serviço do AnyDesk..."
           & $anyDeskExe --start
           Start-Sleep -Seconds 20
 
-          if ($env:ANYDESK_PASSWORD) {
-            Write-Host "Configurando o acesso não assistido..."
-            $env:ANYDESK_PASSWORD | & $anyDeskExe --set-password
-            Start-Sleep -Seconds 5
-          } else {
-            Write-Warning "O segredo ANYDESK_PASSWORD não foi configurado."
-            Write-Warning "Nesse caso, será necessário aceitar a conexão manualmente."
-          }
+          Write-Host "Abrindo o AnyDesk..."
+          Start-Process -FilePath $anyDeskExe
+          Start-Sleep -Seconds 10
 
           $anyDeskProcess = Get-Process -Name "AnyDesk" -ErrorAction SilentlyContinue
 
           if (-not $anyDeskProcess) {
-            throw "O processo do AnyDesk não está em execução."
+            throw "O processo do AnyDesk não está rodando."
           }
 
           $idOutput = & $anyDeskExe --get-id 2>$null
@@ -67,42 +61,69 @@ jobs:
           $anyDeskId = $anyDeskId.Trim()
 
           Write-Host "=============================================="
+
           if ([string]::IsNullOrWhiteSpace($anyDeskId)) {
             Write-Warning "Não foi possível obter o ID automaticamente."
           } else {
             Write-Host "ID DO ANYDESK: $anyDeskId"
           }
-          Write-Host "=============================================="
-          Write-Host "A máquina está pronta para o teste."
 
-      - name: Keep the temporary machine online
+          Write-Host "=============================================="
+          Write-Host "Nenhuma senha foi configurada."
+          Write-Host "A conexão deverá ser aceita manualmente."
+
+      - name: Manter o Windows e a tela ligados
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          # 4 horas e 40 minutos para deixar tempo para a preparação.
-          # O limite total do job é de 300 minutos.
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+
+          public static class KeepWindowsAwake
+          {
+              [DllImport("kernel32.dll")]
+              public static extern uint SetThreadExecutionState(uint flags);
+          }
+          "@
+
+          # Estas variáveis precisam ser definidas antes do uso.
+          $ES_CONTINUOUS = [uint32]0x80000000
+          $ES_SYSTEM_REQUIRED = [uint32]0x00000001
+          $ES_DISPLAY_REQUIRED = [uint32]0x00000002
+
+          $keepAwakeFlags = $ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED -bor $ES_DISPLAY_REQUIRED
+
+          Write-Host "Mantendo o Windows e a tela ligados..."
+          [KeepWindowsAwake]::SetThreadExecutionState($keepAwakeFlags) | Out-Null
+
+          # O job pode durar até 300 minutos; 280 deixa tempo para a preparação.
           $endTime = (Get-Date).AddMinutes(280)
 
           while ((Get-Date) -lt $endTime) {
-            $anyDeskProcess = Get-Process -Name "AnyDesk" -ErrorAction SilentlyContinue
+              [KeepWindowsAwake]::SetThreadExecutionState($keepAwakeFlags) | Out-Null
 
-            if (-not $anyDeskProcess) {
-              Write-Warning "O AnyDesk parou. Tentando iniciar novamente..."
+              $anyDeskProcess = Get-Process -Name "AnyDesk" -ErrorAction SilentlyContinue
 
-              $installedPath = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+              if (-not $anyDeskProcess) {
+                  Write-Warning "O AnyDesk parou. Tentando iniciar novamente..."
 
-              if (Test-Path $installedPath) {
-                & $installedPath --start
+                  $installedPath = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+
+                  if (Test-Path $installedPath) {
+                      & $installedPath --start
+                      Start-Process -FilePath $installedPath
+                  }
               }
-            }
 
-            $remainingMinutes = [math]::Max(0, [int](((Get-Date) - $endTime).TotalMinutes * -1))
-            Write-Host "Tempo aproximado restante: $remainingMinutes minutos"
+              $remainingMinutes = [math]::Max(0, [int]($endTime - (Get-Date)).TotalMinutes)
+              Write-Host "Tempo restante: $remainingMinutes minutos"
 
-            Start-Sleep -Seconds 300
+              Start-Sleep -Seconds 300
           }
 
-          Write-Host "O teste terminou. O GitHub apagará a máquina temporária."
-concurrency:
-  group:"cancel-in-progress"
+          # Restaura o comportamento normal quando o teste termina.
+          [KeepWindowsAwake]::SetThreadExecutionState($ES_CONTINUOUS) | Out-Null
+          Write-Host "O teste terminou. A máquina temporária será apagada pelo GitHub."
+concurrency: 
