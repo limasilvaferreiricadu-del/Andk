@@ -1,0 +1,96 @@
+name: Windows Cloud PC - AnyDesk (Test 300 min)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-cloud-pc:
+    name: Start temporary Windows test
+    runs-on: windows-latest
+    timeout-minutes: 300
+
+    steps:
+      - name: Download and start AnyDesk
+        shell: pwsh
+        env:
+          ANYDESK_PASSWORD: ${{ secrets.ANYDESK_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $anyDeskUrl = "https://download.anydesk.com/AnyDesk.exe"
+          $downloadPath = Join-Path $env:RUNNER_TEMP "AnyDesk.exe"
+          $installPath = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+
+          Write-Host "Baixando o AnyDesk do endereço oficial..."
+          Invoke-WebRequest -Uri $anyDeskUrl -OutFile $downloadPath
+
+          if (-not (Test-Path $downloadPath)) {
+            throw "O instalador do AnyDesk não foi baixado."
+          }
+
+          $fileInfo = Get-Item $downloadPath
+          if ($fileInfo.Length -lt 1000000) {
+            throw "O arquivo baixado é pequeno demais e pode não ser um instalador válido."
+          }
+
+          Write-Host "Instalando o AnyDesk..."
+          & $downloadPath --install "C:\Program Files (x86)\AnyDesk" --start-with-win --silent
+          Start-Sleep -Seconds 15
+
+          if (-not (Test-Path $installPath)) {
+            Write-Host "A instalação não criou o caminho padrão; usando a versão portátil."
+            $installPath = $downloadPath
+          }
+
+          Write-Host "Iniciando o serviço do AnyDesk..."
+          & $installPath --start
+          Start-Sleep -Seconds 20
+
+          if ($env:ANYDESK_PASSWORD) {
+            Write-Host "Configurando o acesso não assistido usando o segredo do repositório..."
+            $env:ANYDESK_PASSWORD | & $installPath --set-password
+            Start-Sleep -Seconds 5
+          } else {
+            Write-Warning "O segredo ANYDESK_PASSWORD não foi configurado. Será necessário aceitar a conexão manualmente."
+          }
+
+          $anyDeskProcess = Get-Process -Name "AnyDesk" -ErrorAction SilentlyContinue
+          if (-not $anyDeskProcess) {
+            throw "O processo AnyDesk não está em execução."
+          }
+
+          $anyDeskId = (& $installPath --get-id 2>$null | Select-Object -First 1).ToString().Trim()
+          if ([string]::IsNullOrWhiteSpace($anyDeskId)) {
+            Write-Warning "Não foi possível obter o ID automaticamente. Abra o AnyDesk na máquina para consultar o ID."
+          } else {
+            Write-Host "=================================================="
+            Write-Host "ID DO ANYDESK: $anyDeskId"
+            Write-Host "=================================================="
+          }
+
+          Write-Host "O Windows temporário está pronto para o teste."
+
+      - name: Keep the temporary machine online
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $holdSeconds = 16800  # 4 horas e 40 minutos; o restante do limite cobre a preparação
+          $endTime = (Get-Date).AddSeconds($holdSeconds)
+
+          while ((Get-Date) -lt $endTime) {
+            $anyDeskProcess = Get-Process -Name "AnyDesk" -ErrorAction SilentlyContinue
+            if (-not $anyDeskProcess) {
+              Write-Warning "AnyDesk parou de funcionar; tentando iniciar novamente."
+              $installed = "C:\Program Files (x86)\AnyDesk\AnyDesk.exe"
+              if (Test-Path $installed) {
+                & $installed --start
+              }
+            }
+
+            $remaining = [int]($endTime - (Get-Date)).TotalSeconds
+            Write-Host "Tempo restante: $([math]::Max(0, [int]($remaining / 60))) minutos"
+            Start-Sleep -Seconds 300
+          }
+
+          Write-Host "O teste de 300 minutos terminou. A máquina temporária será removida pelo GitHub."
+.
